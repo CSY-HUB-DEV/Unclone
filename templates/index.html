@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Visual Duplicate Finder</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: #f5f5f7;
+    margin: 0;
+    padding: 24px;
+    display: flex;
+    justify-content: center;
+  }
+  .container { width: 100%; max-width: 800px; }
+  .card {
+    background: #fff;
+    border-radius: 12px;
+    padding: 32px;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.08);
+    margin-bottom: 24px;
+  }
+  h1 { font-size: 22px; margin-top: 0; }
+  label.field-label { font-size: 14px; font-weight: 600; color: #333; display: block; margin-bottom: 6px; }
+  input#folder-path {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    font-size: 14px;
+    font-family: inherit;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 16px;
+  }
+  .controls label { font-size: 14px; color: #444; white-space: nowrap; }
+  .controls input[type=range] { flex: 1; }
+  #threshold-val { font-size: 14px; font-weight: 600; min-width: 40px; }
+  button#scan-btn, button#delete-btn {
+    width: 100%;
+    padding: 12px;
+    border: none;
+    border-radius: 8px;
+    font-size: 16px;
+    cursor: pointer;
+    margin-top: 16px;
+  }
+  button#scan-btn { background: #5b8def; color: #fff; }
+  button#delete-btn { background: #e25555; color: #fff; }
+  button:disabled { background: #ccc !important; cursor: not-allowed; }
+  .pair {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    padding: 16px;
+    border-bottom: 1px solid #eee;
+  }
+  .pair:last-child { border-bottom: none; }
+  .img-block { text-align: center; }
+  .img-block img {
+    width: 120px;
+    height: 120px;
+    object-fit: cover;
+    border-radius: 8px;
+    background: #f0f0f0;
+    display: block;
+  }
+  .img-block .fname { font-size: 12px; word-break: break-all; margin-top: 4px; max-width: 120px; }
+  .img-block label { display: flex; align-items: center; justify-content: center; gap: 4px; margin-top: 4px; font-size: 12px; cursor: pointer; }
+  .pair-info { font-size: 14px; }
+  .sim-badge {
+    display: inline-block;
+    margin-top: 4px;
+    padding: 2px 8px;
+    border-radius: 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #fff;
+  }
+  .vs { font-size: 20px; color: #ccc; }
+  #status { text-align: center; color: #666; margin: 16px 0; }
+  #summary { font-size: 14px; color: #444; margin-bottom: 12px; }
+  .hint { font-size: 12px; color: #999; margin-top: 4px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="card">
+    <h1>Visual Duplicate Finder</h1>
+    <label class="field-label" for="folder-path">Folder path</label>
+    <input type="text" id="folder-path" placeholder="C:\Users\Chen Shuyang\Pictures\MyPhotos">
+    <p class="hint">Paste the full path to a folder of images on this computer. Subfolders are not scanned.</p>
+
+    <div class="controls">
+      <label for="threshold">Sensitivity</label>
+      <input type="range" id="threshold" min="0.80" max="0.99" step="0.01" value="0.92">
+      <span id="threshold-val">0.92</span>
+    </div>
+    <p class="hint">Lower = catches more (looser matches, more false positives). Higher = stricter (only very similar images).</p>
+    <button id="scan-btn">Scan for Duplicates</button>
+  </div>
+
+  <div id="status"></div>
+  <div id="results"></div>
+</div>
+
+<script>
+const folderInput = document.getElementById('folder-path');
+const scanBtn = document.getElementById('scan-btn');
+const status = document.getElementById('status');
+const results = document.getElementById('results');
+const threshold = document.getElementById('threshold');
+const thresholdVal = document.getElementById('threshold-val');
+
+threshold.addEventListener('input', () => thresholdVal.textContent = threshold.value);
+
+function simColor(sim) {
+  if (sim >= 0.98) return '#e25555';
+  if (sim >= 0.95) return '#e2a455';
+  return '#5b8def';
+}
+
+scanBtn.addEventListener('click', async () => {
+  const folder = folderInput.value.trim();
+  if (!folder) {
+    status.textContent = 'Please enter a folder path.';
+    return;
+  }
+
+  scanBtn.disabled = true;
+  scanBtn.textContent = 'Scanning...';
+  status.textContent = 'Analyzing images, this may take a moment...';
+  results.innerHTML = '';
+
+  try {
+    const res = await fetch('/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folder, threshold: threshold.value })
+    });
+    const data = await res.json();
+
+    if (!res.ok) {
+      status.textContent = 'Error: ' + (data.error || 'unknown error');
+    } else if (data.pairs.length === 0) {
+      status.textContent = `Scanned ${data.total_images} images — no duplicates found at this sensitivity.`;
+    } else {
+      status.textContent = '';
+      renderResults(data);
+    }
+  } catch (err) {
+    status.textContent = 'Error: ' + err.message;
+  }
+
+  scanBtn.disabled = false;
+  scanBtn.textContent = 'Scan for Duplicates';
+});
+
+function renderResults(data) {
+  const summary = document.createElement('div');
+  summary.id = 'summary';
+  summary.textContent = `Scanned ${data.total_images} images — found ${data.pairs.length} matching pair(s). Check the images you want to delete, then click "Delete Selected".`;
+
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.appendChild(summary);
+
+  const selected = new Set();
+
+  data.pairs.forEach((p, idx) => {
+    const pct = (p.similarity * 100).toFixed(1);
+    const div = document.createElement('div');
+    div.className = 'pair';
+
+    div.innerHTML = `
+      <div class="img-block">
+        <img src="data:image/jpeg;base64,${p.thumb_a}">
+        <div class="fname">${p.a}</div>
+        <label><input type="checkbox" data-path="${escapeAttr(p.path_a)}"> Delete</label>
+      </div>
+      <span class="vs">≈</span>
+      <div class="img-block">
+        <img src="data:image/jpeg;base64,${p.thumb_b}">
+        <div class="fname">${p.b}</div>
+        <label><input type="checkbox" data-path="${escapeAttr(p.path_b)}"> Delete</label>
+      </div>
+      <div class="pair-info">
+        <span class="sim-badge" style="background:${simColor(p.similarity)}">${pct}% similar</span>
+      </div>
+    `;
+    card.appendChild(div);
+  });
+
+  const deleteBtn = document.createElement('button');
+  deleteBtn.id = 'delete-btn';
+  deleteBtn.textContent = 'Delete Selected';
+  card.appendChild(deleteBtn);
+
+  card.addEventListener('change', e => {
+    if (e.target.type === 'checkbox') {
+      const path = e.target.dataset.path;
+      if (e.target.checked) selected.add(path);
+      else selected.delete(path);
+    }
+  });
+
+  deleteBtn.addEventListener('click', async () => {
+    if (selected.size === 0) {
+      status.textContent = 'No images selected.';
+      return;
+    }
+    if (!confirm(`Permanently delete ${selected.size} file(s)? This cannot be undone.`)) return;
+
+    deleteBtn.disabled = true;
+    deleteBtn.textContent = 'Deleting...';
+
+    try {
+      const res = await fetch('/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: Array.from(selected) })
+      });
+      const data = await res.json();
+
+      // Remove deleted images from view
+      card.querySelectorAll('input[type=checkbox]:checked').forEach(cb => {
+        if (data.deleted.includes(cb.dataset.path)) {
+          cb.closest('.img-block').style.opacity = '0.3';
+          cb.disabled = true;
+        }
+      });
+
+      if (data.errors.length) {
+        status.textContent = `Deleted ${data.deleted.length}, ${data.errors.length} error(s). See console.`;
+        console.error(data.errors);
+      } else {
+        status.textContent = `Deleted ${data.deleted.length} file(s).`;
+      }
+    } catch (err) {
+      status.textContent = 'Error: ' + err.message;
+    }
+
+    deleteBtn.disabled = false;
+    deleteBtn.textContent = 'Delete Selected';
+  });
+
+  results.appendChild(card);
+}
+
+function escapeAttr(s) {
+  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+}
+</script>
+</body>
+</html>
